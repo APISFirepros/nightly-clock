@@ -9,5 +9,6 @@ reports 4 AM, morning 7 AM), because GitHub's `schedule:` crons run hours late.
   for them. Logs show item numbers only.
 - **Keepalive** restarts the clock if its chain ever stops.
 
+Which workflows run comes from a `# nightly:` tag in each of the target repo's workflow files.
 Private settings (not in this repo): secret `TARGET_TOKEN`, variables `TARGET_REPO`
-and `RELAY_PLAN`. Start the clock once from Actions → Clock → Run workflow.
+and `RELAY_PLAN` (fallback copy of the tags). Start the clock once from Actions → Clock → Run workflow.

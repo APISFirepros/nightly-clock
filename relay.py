@@ -1,9 +1,12 @@
 """Runs one nightly phase against the target repo's workflows.
 
-The plan (which workflows, in what order, on which days) is NOT in this public repo:
-it comes from the private repository variable RELAY_PLAN (JSON). Logs show item
-numbers and counts only, never workflow names; details are on the target repo's
-Actions page.
+WHICH workflows run, in what order and on which days comes from the target repo
+itself: one `# nightly: ...` comment line in each of its workflow files (grammar in
+parse_tag below; the target repo documents it). Read fresh every phase, so a new
+workflow only needs its tag. If the files can't be read (token without Contents:
+read), the private variable RELAY_PLAN (same tags as JSON) is used instead.
+Nothing about the target's workflows is in this public repo, and logs show item
+numbers and counts only, never workflow names.
 
 Phases: caches (parallel group + one-at-a-time group, then wait for chained
 children), reports (wait for caches, then one at a time), morning (each item not
@@ -15,6 +18,8 @@ Env: PHASE, TARGET_TOKEN, TARGET_REPO, RELAY_PLAN, DRY_RUN
 import datetime as dt
 import http.client
 import json
+import re
+from zoneinfo import ZoneInfo
 import os
 import sys
 import time
@@ -22,7 +27,12 @@ import urllib.error
 import urllib.request
 
 POLL = 30
-PLAN = json.loads(os.environ.get("RELAY_PLAN") or "{}")
+WINDOW_HOURS = {"caches": 5, "reports": 10, "morning": 8}
+PHASES = {"cache", "report", "morning", "chained", "off"}
+DAYS = {"daily", "weekdays", "mon", "sun", "dom1", "dom2"}
+TAG = re.compile(r"^#\s*nightly:\s*(.*?)\s*$", re.M)
+ET = ZoneInfo("America/New_York")
+PLAN = {}           # built in main()
 REPO = os.environ.get("TARGET_REPO", "")
 TOKEN = os.environ.get("TARGET_TOKEN", "")
 DRY = os.environ.get("DRY_RUN", "false").lower() == "true"
@@ -58,6 +68,84 @@ def api(method, path, body=None):
             if attempt < 4:
                 time.sleep(10 * (attempt + 1)); continue
             raise RuntimeError(f"{method} request failed: network") from None
+
+
+def parse_tag(text):
+    found = TAG.findall(text)
+    if len(found) != 1:
+        raise ValueError("missing or duplicate tag")
+    words = found[0].split()
+    if not words or words[0] not in PHASES:
+        raise ValueError("bad phase")
+    tag = {"phase": words[0], "intacct": False, "order": 0, "days": "daily", "at": ""}
+    for w in words[1:]:
+        if w == "intacct" and tag["phase"] == "cache":
+            tag["intacct"] = True
+        elif w.startswith("order=") and w[6:].isdigit():
+            tag["order"] = int(w[6:])
+        elif w.startswith("days=") and w[5:] in DAYS:
+            tag["days"] = w[5:]
+        elif w.startswith("at=") and re.fullmatch(r"\d{2}:\d{2}", w[3:]) and tag["phase"] == "morning":
+            tag["at"] = w[3:]
+        else:
+            raise ValueError("bad word")
+    if tag["phase"] == "morning" and not tag["at"]:
+        raise ValueError("morning without at=")
+    return tag
+
+
+def read_tags():
+    """{workflow file: tag} from the target repo's workflow files; (tags, n_bad)."""
+    files = [f["name"] for f in api("GET", "/contents/.github/workflows")
+             if f["name"].endswith((".yml", ".yaml"))]
+    tags, bad = {}, 0
+    for name in files:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO}/contents/.github/workflows/{name}",
+            headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github.raw",
+                     "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "nightly-clock"})
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    text = r.read().decode("utf-8", errors="replace")
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+                if attempt == 4:
+                    raise RuntimeError("GET request failed: workflow file") from None
+                time.sleep(10 * (attempt + 1))
+        try:
+            tags[name] = parse_tag(text)
+        except ValueError:
+            bad += 1
+    return tags, bad
+
+
+def build_plan(tags):
+    by = lambda ph: sorted(((f, t) for f, t in tags.items() if t["phase"] == ph),
+                           key=lambda ft: (ft[1]["order"], ft[1]["at"], ft[0]))
+    caches = by("cache")
+    return {"cache_parallel": [(f, t["days"]) for f, t in caches if not t["intacct"]],
+            "cache_intacct": [(f, t["days"]) for f, t in caches if t["intacct"]],
+            "reports": [(f, t["days"]) for f, t in by("report")],
+            "morning": [(f, t["days"], t["at"]) for f, t in by("morning")],
+            "children": [f for f, _t in by("chained")]}
+
+
+def load_plan():
+    try:
+        tags, bad = read_tags()
+        source = f"tags in {len(tags)} workflow files"
+    except RuntimeError as e:
+        tags, bad = json.loads(os.environ.get("RELAY_PLAN") or "{}").get("workflows", {}), 0
+        source = f"FALLBACK RELAY_PLAN variable ({e}; give the token Contents: read)"
+        print(f"::warning::Could not read the target's workflow files — using {source}")
+    if bad:
+        print(f"::warning::{bad} target workflow file(s) have a missing or invalid `# nightly:` tag "
+              f"and are skipped — run scripts/check_nightly_tags.py in the target repo.")
+    PLAN.update(build_plan(tags))
+    print(f"Plan from {source}: {len(PLAN['cache_parallel'])} parallel + {len(PLAN['cache_intacct'])} "
+          f"one-at-a-time caches, {len(PLAN['reports'])} reports, {len(PLAN['morning'])} morning, "
+          f"{len(PLAN['children'])} chained ({bad} untagged/invalid)", flush=True)
 
 
 def latest(wf, since):
@@ -152,8 +240,8 @@ def phase_morning(now, since):
     for wf, rule, hhmm in PLAN["morning"]:
         if not due(rule, today):
             continue
-        h, m = map(int, hhmm.split(":"))
-        at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        h, m = map(int, hhmm.split(":"))       # ET
+        at = now.astimezone(ET).replace(hour=h, minute=m, second=0, microsecond=0)
         while (t := dt.datetime.now(dt.timezone.utc)) < at and not DRY:
             time.sleep(min(60, (at - t).total_seconds()))
         run_one(wf, since, 90)
@@ -161,14 +249,15 @@ def phase_morning(now, since):
 
 def main():
     phase = os.environ.get("PHASE", "").strip()
-    if phase not in PLAN.get("window_hours", {}):
-        print("::error::Unknown phase, or RELAY_PLAN variable missing."); return 2
+    if phase not in WINDOW_HOURS:
+        print("::error::Unknown phase."); return 2
     if not TOKEN or not REPO:
         print("::error::TARGET_TOKEN secret or TARGET_REPO variable missing."); return 1
     now = dt.datetime.now(dt.timezone.utc)
-    since = now - dt.timedelta(hours=PLAN["window_hours"][phase])
+    since = now - dt.timedelta(hours=WINDOW_HOURS[phase])
     print(f"Phase {phase}{' (DRY RUN)' if DRY else ''} — {now:%a %m/%d %H:%M} UTC", flush=True)
     api("GET", "/actions/workflows?per_page=1")   # token check
+    load_plan()
     {"caches": phase_caches, "reports": phase_reports, "morning": phase_morning}[phase](now, since)
     bad = [r for r in rows if r[2] not in ("success", "skipped")]
     summary = (f"### {phase} — {now:%m/%d/%Y %H:%M} UTC{' (dry run)' if DRY else ''}\n\n"
