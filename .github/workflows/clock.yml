@@ -24,7 +24,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
           SELF_TOKEN:      ${{ github.token }}
           TARGET_TOKEN:    ${{ secrets.TARGET_TOKEN }}
-          TARGET_REPO:     ${{ github.repository_owner }}/UtilityFunctions
+          TARGET_REPO:     APISFirepros/UtilityFunctions
           TARGET_WORKFLOW: datahub_relay.yml
           WAIT_ENV:        ${{ inputs.wait_env || 'clock-wait-10' }}
           TICKED_AT:       ${{ inputs.ticked_at }}
