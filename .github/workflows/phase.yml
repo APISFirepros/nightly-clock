@@ -1,0 +1,39 @@
+name: Phase
+run-name: ${{ format('Phase · {0}', inputs.phase) }}
+# Runs one nightly phase (relay.py) against the target repo. Started by Clock at the
+# right time; can also be run by hand. Which workflows run comes from the private
+# repository variable RELAY_PLAN, not from this public repo.
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [caches, reports, morning]
+        default: caches
+      dry_run:
+        description: "true = only show what it would start"
+        type: choice
+        options: ["true", "false"]
+        default: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  phase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    concurrency:
+      group: phase-${{ inputs.phase }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run phase
+        env:
+          PYTHONUNBUFFERED: "1"
+          PHASE:        ${{ inputs.phase }}
+          DRY_RUN:      ${{ inputs.dry_run }}
+          TARGET_TOKEN: ${{ secrets.TARGET_TOKEN }}
+          TARGET_REPO:  ${{ vars.TARGET_REPO }}
+          RELAY_PLAN:   ${{ vars.RELAY_PLAN }}
+        run: python3 relay.py

@@ -1,4 +1,4 @@
-"""Nightly clock: starts phases of a private relay workflow at fixed Eastern times.
+"""Nightly clock: starts this repo's Phase workflow at fixed Eastern times.
 
 GitHub's schedule: crons run hours late, so this repo keeps time with environment
 WAIT TIMERS instead (free on public repos; no runner minutes while waiting):
@@ -9,9 +9,8 @@ doesn't overshoot the next phase.
 Phases (Eastern): caches 11:00 PM, reports 4:00 AM, morning 7:00 AM. Each starts
 once: a phase already started since its start time is skipped.
 
-Env: TARGET_TOKEN (secret: fine-grained PAT, Actions read/write on the target repo),
-     TARGET_REPO, TARGET_WORKFLOW, SELF_TOKEN (GITHUB_TOKEN), GITHUB_REPOSITORY,
-     WAIT_ENV, TICKED_AT, MODE (clock | keepalive)
+Env: SELF_TOKEN (GITHUB_TOKEN), GITHUB_REPOSITORY, WAIT_ENV, TICKED_AT,
+     MODE (clock | keepalive)
 """
 import datetime as dt
 import json
@@ -27,8 +26,6 @@ WAITS = {"clock-wait-240": 240, "clock-wait-60": 60, "clock-wait-10": 10}
 # phase: (start hour, start minute, minutes after start it may still begin)
 PHASE_AT = {"caches": (23, 0, 180), "reports": (4, 0, 150), "morning": (7, 0, 75)}
 SELF = os.environ.get("GITHUB_REPOSITORY", "")
-TARGET = os.environ.get("TARGET_REPO", "")
-TARGET_WF = os.environ.get("TARGET_WORKFLOW", "")
 
 
 def api(repo, token, method, path, body=None):
@@ -54,10 +51,6 @@ def api(repo, token, method, path, body=None):
 
 def self_api(method, path, body=None):
     return api(SELF, os.environ["SELF_TOKEN"], method, path, body)
-
-
-def target_api(method, path, body=None):
-    return api(TARGET, os.environ["TARGET_TOKEN"], method, path, body)
 
 
 def phase_start(phase, now):
@@ -97,14 +90,14 @@ def clock():
                 continue
             q = "per_page=50&event=workflow_dispatch&created=%3E%3D" + \
                 start.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            runs = target_api("GET", f"/actions/workflows/{TARGET_WF}/runs?{q}")["workflow_runs"]
+            runs = self_api("GET", f"/actions/workflows/phase.yml/runs?{q}")["workflow_runs"]
             if any(r.get("display_title", "").endswith(f"· {phase}") for r in runs):
                 print(f"  {phase}: already started — skip")
                 continue
-            target_api("POST", f"/actions/workflows/{TARGET_WF}/dispatches",
-                       {"ref": "main", "inputs": {"phase": phase, "dry_run": "false"}})
+            self_api("POST", "/actions/workflows/phase.yml/dispatches",
+                     {"ref": "main", "inputs": {"phase": phase, "dry_run": "false"}})
             print(f"  ▶ {phase}: started (due {start:%I:%M %p} ET)")
-    except Exception as e:  # never let a target error break the chain
+    except Exception as e:  # never let an error break the chain
         print(f"::error::{e}")
         failed = True
     queue_next(now)
