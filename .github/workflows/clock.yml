@@ -1,0 +1,31 @@
+name: Clock
+# Self-chaining clock (see clock.py). Waits on an environment wait timer — no runner
+# minutes while waiting — then starts the phase that is due and queues the next tick.
+# Start or restart: Actions -> Clock -> Run workflow (leave inputs blank).
+on:
+  workflow_dispatch:
+    inputs:
+      wait_env:  { description: "Set by the clock. Leave blank.", default: "" }
+      ticked_at: { description: "Set by the clock. Leave blank.", default: "" }
+
+permissions:
+  contents: read
+  actions: write   # queue the next tick
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.wait_env || 'clock-wait-10' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tick
+        env:
+          PYTHONUNBUFFERED: "1"
+          SELF_TOKEN:      ${{ github.token }}
+          TARGET_TOKEN:    ${{ secrets.TARGET_TOKEN }}
+          TARGET_REPO:     ${{ github.repository_owner }}/UtilityFunctions
+          TARGET_WORKFLOW: datahub_relay.yml
+          WAIT_ENV:        ${{ inputs.wait_env || 'clock-wait-10' }}
+          TICKED_AT:       ${{ inputs.ticked_at }}
+        run: python3 clock.py

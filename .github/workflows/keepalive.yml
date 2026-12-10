@@ -1,0 +1,22 @@
+name: Keepalive
+# Restarts the clock if its chain ever stopped. Crons may run late; that's fine here.
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restart the clock if it stopped
+        env:
+          SELF_TOKEN: ${{ github.token }}
+          MODE: keepalive
+        run: python3 clock.py
