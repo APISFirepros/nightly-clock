@@ -13,6 +13,7 @@ skipped, so a phase is safe to re-run.
 Env: PHASE, TARGET_TOKEN, TARGET_REPO, RELAY_PLAN, DRY_RUN
 """
 import datetime as dt
+import http.client
 import json
 import os
 import sys
@@ -53,7 +54,7 @@ def api(method, path, body=None):
             if e.code >= 500 and attempt < 4:
                 time.sleep(10 * (attempt + 1)); continue
             raise RuntimeError(f"{method} request failed: HTTP {e.code}") from None
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
             if attempt < 4:
                 time.sleep(10 * (attempt + 1)); continue
             raise RuntimeError(f"{method} request failed: network") from None

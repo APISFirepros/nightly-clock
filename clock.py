@@ -13,6 +13,7 @@ Env: SELF_TOKEN (GITHUB_TOKEN), GITHUB_REPOSITORY, WAIT_ENV, TICKED_AT,
      MODE (clock | keepalive)
 """
 import datetime as dt
+import http.client
 import json
 import os
 import sys
@@ -43,7 +44,7 @@ def api(repo, token, method, path, body=None):
             if e.code >= 500 and attempt < 4:
                 time.sleep(15 * (attempt + 1)); continue
             raise RuntimeError(f"{method} {path.split('?')[0]}: HTTP {e.code}") from None
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
             if attempt < 4:
                 time.sleep(15 * (attempt + 1)); continue
             raise
