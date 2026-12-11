@@ -31,7 +31,7 @@ POLL = 30
 # reports phase looks for tonight's cache runs. A REPORT only counts as already ran if
 # it started AFTER tonight's caches finished — GitHub's own late crons often fire a
 # report in the evening, before the caches, which must not satisfy the 4 AM run.
-WINDOW_HOURS = {"caches": 1, "reports": 6, "morning": 1}
+WINDOW_HOURS = {"caches": 1, "reports": 6, "morning": 1}   # reports: see main()
 PHASES = {"cache", "report", "morning", "chained", "off"}
 DAYS = {"daily", "weekdays", "mon", "sun", "dom1", "dom2"}
 TAG = re.compile(r"^#\s*nightly:\s*(.*?)\s*$", re.M)
@@ -273,6 +273,14 @@ def main():
         print("::error::TARGET_TOKEN secret or TARGET_REPO variable missing."); return 1
     now = dt.datetime.now(dt.timezone.utc)
     since = now - dt.timedelta(hours=WINDOW_HOURS[phase])
+    if phase == "reports":
+        # Look back to the most recent caches start (10:30 PM ET), so a daytime manual
+        # run finds last night's caches instead of reporting them missing.
+        et = now.astimezone(ET)
+        start = et.replace(hour=22, minute=30, second=0, microsecond=0)
+        if start > et:
+            start -= dt.timedelta(days=1)
+        since = start.astimezone(dt.timezone.utc)
     print(f"Phase {phase}{' (DRY RUN)' if DRY else ''} — {now:%a %m/%d %H:%M} UTC", flush=True)
     api("GET", "/actions/workflows?per_page=1")   # token check
     load_plan()
