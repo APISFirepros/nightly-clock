@@ -27,7 +27,11 @@ import urllib.error
 import urllib.request
 
 POLL = 30
-WINDOW_HOURS = {"caches": 5, "reports": 10, "morning": 8}
+# How far back a run counts as "already ran" (caches/morning), and how far back the
+# reports phase looks for tonight's cache runs. A REPORT only counts as already ran if
+# it started AFTER tonight's caches finished — GitHub's own late crons often fire a
+# report in the evening, before the caches, which must not satisfy the 4 AM run.
+WINDOW_HOURS = {"caches": 1, "reports": 6, "morning": 1}
 PHASES = {"cache", "report", "morning", "chained", "off"}
 DAYS = {"daily", "weekdays", "mon", "sun", "dom1", "dom2"}
 TAG = re.compile(r"^#\s*nightly:\s*(.*?)\s*$", re.M)
@@ -221,18 +225,32 @@ def phase_caches(now, since):
             record(wf, "chained", r)
 
 
+def _ts(iso):
+    return dt.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+
+
 def phase_reports(now, since):
     today = now.date()
     print("Waiting for the caches to finish ...", flush=True)
+    done_at = since
     for wf, rule in PLAN["cache_parallel"] + PLAN["cache_intacct"]:
-        if due(rule, today) and wait_for(wf, since, 120, appear=False) is None:
+        if not due(rule, today):
+            continue
+        r = wait_for(wf, since, 120, appear=False)
+        if r is None:
             rows.append((label(wf), "cache never ran", "MISSING"))
             print(f"  ⚠ cache {label(wf)} has no run in this window", flush=True)
+        else:
+            done_at = max(done_at, _ts(r["updated_at"]))
     for wf in PLAN["children"]:
-        wait_for(wf, since, 60, appear=False)
+        r = wait_for(wf, since, 60, appear=False)
+        if r is not None:
+            done_at = max(done_at, _ts(r["updated_at"]))
+    print(f"Caches finished {done_at:%m/%d %H:%M} UTC — reports run unless one already "
+          f"started after that.", flush=True)
     for wf, rule in PLAN["reports"]:
         if due(rule, today):
-            run_one(wf, since, 90)
+            run_one(wf, done_at, 90)
 
 
 def phase_morning(now, since):
